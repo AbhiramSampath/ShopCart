@@ -18,6 +18,13 @@ export const cartItems = pgTable("cart_items", {
 export const insertCartItemSchema = createInsertSchema(cartItems).pick({
   productId: true,
   qty: true,
+}).extend({
+  qty: z.number().int().positive("Quantity must be positive"),
+});
+
+export const updateCartItemSchema = z.object({
+  productId: z.string(),
+  qty: z.number().int().positive("Quantity must be positive"),
 });
 
 export const checkoutSchema = z.object({
@@ -28,6 +35,7 @@ export const checkoutSchema = z.object({
 export type Product = typeof products.$inferSelect;
 export type CartItem = typeof cartItems.$inferSelect;
 export type InsertCartItem = z.infer<typeof insertCartItemSchema>;
+export type UpdateCartItem = z.infer<typeof updateCartItemSchema>;
 export type CheckoutData = z.infer<typeof checkoutSchema>;
 
 export interface CartWithTotal {

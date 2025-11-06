@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { queryClient } from "./lib/queryClient";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { queryClient, apiRequest } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -11,111 +12,95 @@ import CheckoutForm from "@/components/CheckoutForm";
 import ReceiptModal from "@/components/ReceiptModal";
 import type { Product, CartWithTotal, CheckoutData, Receipt } from "@shared/schema";
 
-const mockProducts: Product[] = [
-  { id: '1', name: 'Premium Wireless Headphones', price: '149.99' },
-  { id: '2', name: 'Smart Watch Pro', price: '299.99' },
-  { id: '3', name: 'Laptop Stand Aluminum', price: '49.99' },
-  { id: '4', name: 'USB-C Hub 7-in-1', price: '79.99' },
-  { id: '5', name: 'Mechanical Keyboard RGB', price: '129.99' },
-  { id: '6', name: 'Wireless Mouse Ergonomic', price: '59.99' },
-  { id: '7', name: 'Webcam 4K HD', price: '89.99' },
-  { id: '8', name: 'Portable SSD 1TB', price: '119.99' },
-];
-
 type ViewMode = 'products' | 'cart' | 'checkout';
 
 function AppContent() {
   const { toast } = useToast();
   const [viewMode, setViewMode] = useState<ViewMode>('products');
-  const [cart, setCart] = useState<CartWithTotal>({ items: [], total: 0 });
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [showReceipt, setShowReceipt] = useState(false);
 
-  const calculateTotal = (items: CartWithTotal['items']) => {
-    return items.reduce((sum, item) => sum + parseFloat(item.product.price) * item.qty, 0);
-  };
+  const { data: products = [], isLoading: productsLoading } = useQuery<Product[]>({
+    queryKey: ['/api/products'],
+  });
+
+  const { data: cart } = useQuery<CartWithTotal>({
+    queryKey: ['/api/cart'],
+  });
+
+  const addToCartMutation = useMutation({
+    mutationFn: async (productId: string) => {
+      const res = await apiRequest('POST', '/api/cart', { productId, qty: 1 });
+      return res.json();
+    },
+    onSuccess: (_, productId) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/cart'] });
+      const product = products.find(p => p.id === productId);
+      if (product) {
+        toast({
+          title: "Added to cart",
+          description: `${product.name} has been added to your cart.`,
+        });
+      }
+    },
+  });
+
+  const updateQtyMutation = useMutation({
+    mutationFn: async ({ productId, qty }: { productId: string; qty: number }) => {
+      if (qty === 0) {
+        // Remove item if quantity is 0
+        const res = await apiRequest('DELETE', `/api/cart/${productId}`);
+        return res.json();
+      }
+      // Set exact quantity using PATCH
+      const res = await apiRequest('PATCH', '/api/cart', { productId, qty });
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/cart'] });
+    },
+  });
+
+  const removeItemMutation = useMutation({
+    mutationFn: async (productId: string) => {
+      const res = await apiRequest('DELETE', `/api/cart/${productId}`);
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/cart'] });
+      toast({
+        title: "Item removed",
+        description: "The item has been removed from your cart.",
+      });
+    },
+  });
+
+  const checkoutMutation = useMutation({
+    mutationFn: async (data: CheckoutData) => {
+      const res = await apiRequest('POST', '/api/checkout', data);
+      return res.json() as Promise<Receipt>;
+    },
+    onSuccess: (data: Receipt) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/cart'] });
+      setReceipt(data);
+      setShowReceipt(true);
+    },
+  });
 
   const handleAddToCart = (productId: string) => {
-    const product = mockProducts.find(p => p.id === productId);
-    if (!product) return;
-
-    setCart(prevCart => {
-      const existingItem = prevCart.items.find(item => item.productId === productId);
-      let newItems;
-
-      if (existingItem) {
-        newItems = prevCart.items.map(item =>
-          item.productId === productId
-            ? { ...item, qty: item.qty + 1 }
-            : item
-        );
-      } else {
-        newItems = [
-          ...prevCart.items,
-          {
-            id: `cart-${Date.now()}`,
-            productId,
-            qty: 1,
-            product
-          }
-        ];
-      }
-
-      return {
-        items: newItems,
-        total: calculateTotal(newItems)
-      };
-    });
-
-    toast({
-      title: "Added to cart",
-      description: `${product.name} has been added to your cart.`,
-    });
+    addToCartMutation.mutate(productId);
   };
 
   const handleUpdateQty = (productId: string, newQty: number) => {
-    setCart(prevCart => {
-      const newItems = prevCart.items.map(item =>
-        item.productId === productId
-          ? { ...item, qty: newQty }
-          : item
-      );
-      return {
-        items: newItems,
-        total: calculateTotal(newItems)
-      };
-    });
+    updateQtyMutation.mutate({ productId, qty: newQty });
   };
 
   const handleRemoveItem = (productId: string) => {
-    setCart(prevCart => {
-      const newItems = prevCart.items.filter(item => item.productId !== productId);
-      return {
-        items: newItems,
-        total: calculateTotal(newItems)
-      };
-    });
-
-    toast({
-      title: "Item removed",
-      description: "The item has been removed from your cart.",
-    });
+    removeItemMutation.mutate(productId);
   };
 
   const handleCheckout = (data: CheckoutData) => {
-    const newReceipt: Receipt = {
-      total: cart.total,
-      timestamp: new Date().toISOString(),
-      items: cart.items.map(item => ({
-        name: item.product.name,
-        qty: item.qty,
-        price: parseFloat(item.product.price)
-      }))
-    };
-
-    setReceipt(newReceipt);
-    setCart({ items: [], total: 0 });
-    setShowReceipt(true);
+    checkoutMutation.mutate(data);
   };
 
   const handleCloseReceipt = () => {
@@ -123,7 +108,18 @@ function AppContent() {
     setViewMode('products');
   };
 
-  const cartItemCount = cart.items.reduce((sum, item) => sum + item.qty, 0);
+  const cartItemCount = cart?.items.reduce((sum, item) => sum + item.qty, 0) || 0;
+  const currentCart = cart || { items: [], total: 0 };
+
+  if (productsLoading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="text-center">
+          <div className="text-lg text-muted-foreground">Loading products...</div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background">
@@ -134,14 +130,14 @@ function AppContent() {
       
       {viewMode === 'products' && (
         <ProductGrid 
-          products={mockProducts}
+          products={products}
           onAddToCart={handleAddToCart}
         />
       )}
 
       {viewMode === 'cart' && (
         <CartView
-          cart={cart}
+          cart={currentCart}
           onUpdateQty={handleUpdateQty}
           onRemove={handleRemoveItem}
           onCheckout={() => setViewMode('checkout')}
@@ -151,8 +147,9 @@ function AppContent() {
 
       {viewMode === 'checkout' && (
         <CheckoutForm
-          cart={cart}
+          cart={currentCart}
           onSubmit={handleCheckout}
+          isSubmitting={checkoutMutation.isPending}
         />
       )}
 
